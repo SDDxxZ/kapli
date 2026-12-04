@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Капли">
+<title>Капли</title>
+<style>
+:root{--bg:#edf3f4;--sf:#fff;--ink:#14272c;--mut:#55696e;--ac:#0f6b73;--acf:#fff;--ln:#d3e0e2;--wb:#fbe6e0;--wi:#8f2a18;--wa:#c2452d;--ok:#2d7a4c;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e191c;--sf:#162428;--ink:#e3eeee;--mut:#9ab0b3;--ac:#5fc2c9;--acf:#06282b;--ln:#27393d;--wb:#3b1f19;--wi:#ffc4b7;--wa:#ff9b86;--ok:#7fd49e;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e191c;--sf:#162428;--ink:#e3eeee;--mut:#9ab0b3;--ac:#5fc2c9;--acf:#06282b;--ln:#27393d;--wb:#3b1f19;--wi:#ffc4b7;--wa:#ff9b86;--ok:#7fd49e;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;padding:0 16px 120px;-webkit-text-size-adjust:100%}
+main{max-width:560px;margin:0 auto}
+h1{font:700 32px/1.1 ui-serif,Georgia,serif;margin:20px 0 4px}
+h2{font:700 20px/1.2 ui-serif,Georgia,serif;margin:24px 0 10px}
+p{margin:0 0 10px}
+.sub{color:var(--mut);margin-bottom:16px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{border:0;border-radius:14px;min-height:50px;padding:0 18px;background:var(--ln);cursor:pointer}
+button.pri{background:var(--ac);color:var(--acf);font-weight:600}
+button.ghost{background:transparent;border:1.5px solid var(--ln)}
+button.big{width:100%;margin:8px 0}
+button.danger{background:var(--wa);color:#fff}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:16px;padding:14px 16px;margin:0 0 10px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>button{flex:1 1 auto}
+.debt{background:var(--wb);color:var(--wi);border:2px solid var(--wa);border-radius:18px;padding:6px 16px 12px;margin:0 0 18px}
+.debt h2{margin-top:12px}
+.dl{padding:10px 0;border-top:1px solid var(--wa)}
+.dl:first-of-type{border-top:0}
+.dl .pri{background:var(--wa);color:#fff}
+.dl .ghost{border-color:var(--wa);color:var(--wi)}
+.slot{display:grid;grid-template-columns:68px 1fr auto;gap:10px;align-items:center}
+.tm{font:700 24px ui-serif,Georgia,serif}
+.nm{font-weight:600}
+.nt{color:var(--mut)}
+.st{font-weight:600}
+.st.ok{color:var(--ok)}.st.late{color:var(--wa)}.st.w{color:var(--mut)}
+.cnt{display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--ln)}
+.cnt:first-child{border-top:0}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input,select,textarea{width:100%;min-height:48px;padding:8px 12px;border:1.5px solid var(--ln);border-radius:12px;background:var(--bg)}
+textarea{min-height:110px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));background:var(--sf);border-top:1px solid var(--ln)}
+nav button{flex:1;background:transparent;font-weight:600;color:var(--mut)}
+nav button.on{background:var(--ac);color:var(--acf)}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:flex-end;z-index:20}
+#modal.open{display:flex}
+.sheet{background:var(--sf);width:100%;max-width:560px;margin:0 auto;max-height:90%;overflow:auto;border-radius:20px 20px 0 0;padding:8px 18px calc(20px + env(safe-area-inset-bottom,0px))}
+.err{color:var(--wa);font-weight:600;min-height:24px}
+.empty{color:var(--mut);text-align:center;padding:24px 0}
+.hd{font-weight:700;margin:16px 0 6px;color:var(--mut)}
+</style>
+</head>
+<body>
+<main id="v"></main>
+<nav>
+<button data-t="today" onclick="go('today')">Сегодня</button>
+<button data-t="drops" onclick="go('drops')">Лекарства</button>
+<button data-t="hist" onclick="go('hist')">История</button>
+</nav>
+<div id="modal" onclick="if(event.target===this)closeModal()"><div class="sheet" id="sheet"></div></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const p2=n=>String(n).padStart(2,'0');
+const ymd=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());
+const hm=d=>p2(d.getHours())+':'+p2(d.getMinutes());
+const fd=s=>{const a=s.split('-');return a[2]+'.'+a[1]+'.'+a[0]};
+const uid=()=>Math.random().toString(36).slice(2,10);
+const V=d=>d&&d.kind==='pill'?{no:'приняли',now:'Принял сейчас',done:'Принял',ok:'Принято'}:{no:'закапали',now:'Закапал сейчас',done:'Закапал',ok:'Закапано'};
+const sl=l=>l.status==='done'&&l.kind==='pill'?'Принято':SL[l.status];
+let S={drops:[],logs:[]},tab='today',filt={date:'',name:''};
+try{const r=localStorage.getItem('eyedrops');if(r){const o=JSON.parse(r);if(o&&Array.isArray(o.drops)&&Array.isArray(o.logs))S=o}}catch(e){}
+function save(){try{localStorage.setItem('eyedrops',JSON.stringify(S))}catch(e){}}
+
+function slotsFor(date){const out=[];S.drops.forEach(d=>{if(d.start&&date<d.start)return;if(d.end&&date>d.end)return;if(date<d.created)return;d.times.forEach(t=>out.push({drop:d,date,time:t,key:d.id+'|'+date+'|'+t}))});return out.sort((a,b)=>a.time.localeCompare(b.time))}
+const logOf=k=>S.logs.find(l=>l.slot===k);
+function debts(){const now=new Date(),today=ymd(now),nt=hm(now),res=[];for(let i=60;i>=0;i--){const dt=new Date(now);dt.setDate(dt.getDate()-i);const ds=ymd(dt);slotsFor(ds).forEach(s=>{if(logOf(s.key))return;if(ds<today||s.time<=nt)res.push(s)})}return res}
+function parseKey(k){const a=k.split('|');return{id:a[0],date:a[1],time:a[2],drop:S.drops.find(d=>d.id===a[0])}}
+
+function done(k){const s=parseKey(k);if(!s.drop)return;S.logs.push({id:uid(),slot:k,name:s.drop.name,date:s.date,planned:s.time,at:hm(new Date()),atDate:ymd(new Date()),status:'done',kind:s.drop.kind||'drop'});save();render()}
+function skip(k){const s=parseKey(k);if(!s.drop)return;S.logs.push({id:uid(),slot:k,name:s.drop.name,date:s.date,planned:s.time,at:'',atDate:'',status:'skipped',kind:s.drop.kind||'drop'});save();render()}
+function extra(id){const d=S.drops.find(x=>x.id===id);if(!d)return;const n=new Date();S.logs.push({id:uid(),slot:null,name:d.name,date:ymd(n),planned:'',at:hm(n),atDate:ymd(n),status:'extra',kind:d.kind||'drop'});save();closeModal();render()}
+
+function rToday(){
+const now=new Date(),today=ymd(now),nt=hm(now),D=debts();
+let h='<h1>Сегодня</h1><p class="sub">'+esc(now.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}))+'</p>';
+if(D.length){h+='<section class="debt"><h2>Долги: '+D.length+'</h2>'+D.map(s=>'<div class="dl"><p>Внимание! Вы не '+V(s.drop).no+' <b>'+esc(s.drop.name)+'</b>, плановое время '+s.time+(s.date<today?' ('+fd(s.date)+')':'')+'. Нужно '+(s.drop.kind==='pill'?'принять':'закапать')+' сейчас.</p><div class="row"><button class="pri" onclick="done(\''+s.key+'\')">'+V(s.drop).now+'</button><button class="ghost" onclick="skip(\''+s.key+'\')">Пропустил, не буду наверстывать</button></div></div>').join('')+'</section>'}
+if(!S.drops.length)return h+'<p class="empty">Пока ничего нет. Добавьте лекарства во вкладке «Лекарства».</p>';
+const sl=slotsFor(today);
+if(!sl.length)h+='<p class="empty">На сегодня закапываний не запланировано.</p>';
+else{
+h+=sl.map(s=>{const l=logOf(s.key);let st,btn='';
+if(l)st=l.status==='done'?'<span class="st ok">'+V(s.drop).ok+' в '+l.at+'</span>':'<span class="st w">Пропущено</span>';
+else{st=s.time<=nt?'<span class="st late">Просрочено</span>':'<span class="st w">Ожидает</span>';btn='<button class="pri" onclick="done(\''+s.key+'\')">'+V(s.drop).done+'</button>'}
+return '<div class="card slot"><div class="tm">'+s.time+'</div><div><div class="nm">'+esc(s.drop.name)+'</div>'+(s.drop.note?'<div class="nt">'+esc(s.drop.note)+'</div>':'')+st+'</div><div>'+btn+'</div></div>'}).join('');
+const tot={};sl.forEach(s=>{const t=tot[s.drop.id]||(tot[s.drop.id]={n:s.drop.name,d:0,t:0});t.t++;const l=logOf(s.key);if(l&&l.status==='done')t.d++});
+h+='<h2>Счётчик за день</h2><div class="card">'+Object.values(tot).map(t=>'<div class="cnt"><span>'+esc(t.n)+'</span><b>'+t.d+' из '+t.t+'</b></div>').join('')+'</div>'}
+h+='<button class="big ghost" onclick="extraModal()">Отметить вне расписания</button>';
+h+='<p class="nt">Это журнал и напоминалка. Расписание задаёте вы сами по рекомендации врача.</p>';
+return h}
+function extraModal(){if(!S.drops.length){openModal('<h2>Список пуст</h2><p>Сначала добавьте лекарство во вкладке «Лекарства».</p><button class="big" onclick="closeModal()">Закрыть</button>');return}
+openModal('<h2>Что вы приняли или закапали?</h2>'+S.drops.map(d=>'<button class="big pri" onclick="extra(\''+d.id+'\')">'+esc(d.name)+'</button>').join('')+'<button class="big ghost" onclick="closeModal()">Отмена</button>')}
+
+function rDrops(){
+let h='<h1>Лекарства</h1><p class="sub">Капли, таблетки и расписание</p>';
+h+=S.drops.length?S.drops.map(d=>'<div class="card"><div class="nm">'+esc(d.name)+'</div><div class="nt">'+(d.kind==='pill'?'Таблетки':'Капли')+'</div><div>'+d.times.join(', ')+'</div>'+((d.start||d.end)?'<div class="nt">Курс: '+(d.start?'с '+fd(d.start):'')+(d.end?' по '+fd(d.end):'')+'</div>':'')+(d.note?'<div class="nt">'+esc(d.note)+'</div>':'')+'<button class="big" onclick="dropModal(\''+d.id+'\')">Изменить</button></div>').join(''):'<p class="empty">Список пуст.</p>';
+h+='<button class="big pri" onclick="dropModal()">Добавить лекарство</button>';
+h+='<h2>Резервная копия</h2><div class="card"><div class="row"><button onclick="exp()">Показать данные</button><button onclick="document.getElementById(\'fi\').click()">Выбрать файл</button></div><input type="file" id="fi" accept=".json,application/json" style="display:none" onchange="readFile(this)"><label for="bk">Данные в формате JSON</label><textarea id="bk" placeholder="Сохраните этот текст или вставьте сюда копию для восстановления"></textarea><div class="err" id="bm"></div><button class="big" onclick="imp(this)">Восстановить из этого текста</button></div>';
+return h}
+function dropModal(id){const d=S.drops.find(x=>x.id===id)||{kind:'drop',name:'',times:[],start:'',end:'',note:''};
+openModal('<h2>'+(id?'Изменить':'Новое лекарство')+'</h2><label for="f0">Что это</label><select id="f0"><option value="drop"'+(d.kind!=='pill'?' selected':'')+'>Капли</option><option value="pill"'+(d.kind==='pill'?' selected':'')+'>Таблетки</option></select><label for="f1">Название</label><input id="f1" value="'+esc(d.name)+'"><label for="f2">Время закапывания (через запятую)</label><input id="f2" inputmode="text" placeholder="08:00, 12:00, 16:00, 20:00" value="'+d.times.join(', ')+'"><label for="f3">Курс с даты</label><input type="date" id="f3" value="'+d.start+'"><label for="f4">Курс по дату</label><input type="date" id="f4" value="'+d.end+'"><label for="f5">Заметка</label><input id="f5" placeholder="За 5 минут до других капель" value="'+esc(d.note)+'"><div class="err" id="er"></div><button class="big pri" onclick="saveDrop(\''+(id||'')+'\')">Сохранить</button><button class="big ghost" onclick="closeModal()">Отмена</button>'+(id?'<button class="big danger" onclick="del2(this,\'drop\',\''+id+'\')">Удалить</button>':''))}
+function saveDrop(id){const name=$('#f1').value.trim(),er=$('#er');
+const raw=$('#f2').value.split(/[\s,;]+/).filter(Boolean),times=[];
+for(const r of raw){const m=r.match(/^(\d{1,2})[:.](\d{2})$/);if(!m||+m[1]>23||+m[2]>59){er.textContent='Время «'+r+'» не подходит. Пример: 08:00, 20:30';return}times.push(p2(+m[1])+':'+m[2])}
+if(!name){er.textContent='Введите название';return}
+if(!times.length){er.textContent='Укажите хотя бы одно время';return}
+const uniq=[...new Set(times)].sort(),start=$('#f3').value,end=$('#f4').value;
+if(start&&end&&end<start){er.textContent='Дата окончания раньше даты начала';return}
+let d=S.drops.find(x=>x.id===id);
+if(d){if(d.times.join()!==uniq.join())d.created=ymd(new Date());Object.assign(d,{kind:$('#f0').value,name,times:uniq,start,end,note:$('#f5').value.trim()})}
+else S.drops.push({id:uid(),kind:$('#f0').value,name,times:uniq,start,end,note:$('#f5').value.trim(),created:ymd(new Date())});
+save();closeModal();render()}
+function del2(b,kind,id){if(b.dataset.a){if(kind==='log')S.logs=S.logs.filter(l=>l.id!==id);else S.drops=S.drops.filter(d=>d.id!==id);save();closeModal();render()}else{b.dataset.a=1;b.textContent='Нажмите ещё раз для удаления'}}
+
+const SL={done:'Закапано',skipped:'Пропущено',extra:'Вне расписания'};
+function rHist(){
+const names=[...new Set(S.logs.map(l=>l.name))].sort();
+let L=S.logs.slice();if(filt.date)L=L.filter(l=>l.date===filt.date);if(filt.name)L=L.filter(l=>l.name===filt.name);
+L.sort((a,b)=>(b.date+(b.at||b.planned||'')).localeCompare(a.date+(a.at||a.planned||'')));
+let h='<h1>История</h1><label for="hd">День</label><input type="date" id="hd" value="'+filt.date+'" onchange="filt.date=this.value;render()"><label for="hn">Лекарство</label><select id="hn" onchange="filt.name=this.value;render()"><option value="">Все</option>'+names.map(n=>'<option'+(n===filt.name?' selected':'')+' value="'+esc(n)+'">'+esc(n)+'</option>').join('')+'</select>';
+if(!L.length)return h+'<p class="empty">Записей нет.</p>';
+let cur='';
+L.forEach(l=>{if(l.date!==cur){cur=l.date;h+='<div class="hd">'+fd(cur)+'</div>'}
+const when=l.status==='skipped'?'':(l.at?' в '+l.at:'')+(l.atDate&&l.atDate!==l.date?' ('+fd(l.atDate)+')':'');
+h+='<div class="card slot" style="grid-template-columns:1fr auto"><div><div class="nm">'+esc(l.name)+'</div><div>'+sl(l)+when+(l.planned?' · план '+l.planned:'')+'</div></div><button onclick="logModal(\''+l.id+'\')">Изменить</button></div>'});
+return h}
+function logModal(id){const l=S.logs.find(x=>x.id===id);if(!l)return;
+openModal('<h2>'+esc(l.name)+'</h2><label for="g1">Статус</label><select id="g1">'+Object.keys(SL).map(k=>'<option value="'+k+'"'+(k===l.status?' selected':'')+'>'+(k==='done'?'Выполнено':SL[k])+'</option>').join('')+'</select><label for="g2">Дата записи</label><input type="date" id="g2" value="'+l.date+'"><label for="g3">Фактическое время</label><input type="time" id="g3" value="'+l.at+'"><button class="big pri" onclick="saveLog(\''+id+'\')">Сохранить</button><button class="big ghost" onclick="closeModal()">Отмена</button><button class="big danger" onclick="del2(this,\'log\',\''+id+'\')">Удалить запись</button>')}
+function saveLog(id){const l=S.logs.find(x=>x.id===id);if(!l)return;l.status=$('#g1').value;l.date=$('#g2').value||l.date;l.at=l.status==='skipped'?'':$('#g3').value;l.atDate=l.status==='skipped'?'':l.date;save();closeModal();render()}
+
+function exp(){const t=$('#bk');t.value=JSON.stringify(S,null,1);t.select();$('#bm').textContent='';try{navigator.clipboard.writeText(t.value).then(()=>{$('#bm').textContent='Скопировано. Сохраните текст в заметки или файл.'},()=>{})}catch(e){}}
+function readFile(i){const f=i.files&&i.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{$('#bk').value=r.result;$('#bm').textContent='Файл загружен. Нажмите «Восстановить».'};r.readAsText(f)}
+function imp(b){const m=$('#bm');let o;try{o=JSON.parse($('#bk').value)}catch(e){m.textContent='Не удалось прочитать данные. Проверьте текст.';return}
+if(!o||!Array.isArray(o.drops)||!Array.isArray(o.logs)){m.textContent='Это не копия данных приложения.';return}
+if(b.dataset.a){S=o;save();render();return}b.dataset.a=1;b.textContent='Текущие данные будут заменены. Нажмите ещё раз'}
+
+function openModal(h){$('#sheet').innerHTML=h;$('#modal').classList.add('open')}
+function closeModal(){$('#modal').classList.remove('open')}
+function go(t){tab=t;window.scrollTo(0,0);render()}
+function render(){$('#v').innerHTML=tab==='today'?rToday():tab==='drops'?rDrops():rHist();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab))}
+render();
+setInterval(()=>{if(tab==='today'&&!$('#modal').classList.contains('open'))render()},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tab==='today')render()});
+</script>
+</body>
+</html>
