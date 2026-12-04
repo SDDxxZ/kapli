@@ -54,6 +54,7 @@ nav button.on{background:var(--ac);color:var(--acf)}
 .err{color:var(--wa);font-weight:600;min-height:24px}
 .empty{color:var(--mut);text-align:center;padding:24px 0}
 .hd{font-weight:700;margin:16px 0 6px;color:var(--mut)}
+.cloud-status{min-height:24px;color:var(--mut);font-weight:600}
 </style>
 </head>
 <body>
@@ -75,8 +76,122 @@ const uid=()=>Math.random().toString(36).slice(2,10);
 const V=d=>d&&d.kind==='pill'?{no:'приняли',now:'Принял сейчас',done:'Принял',ok:'Принято'}:{no:'закапали',now:'Закапал сейчас',done:'Закапал',ok:'Закапано'};
 const sl=l=>l.status==='done'&&l.kind==='pill'?'Принято':SL[l.status];
 let S={drops:[],logs:[]},tab='today',filt={date:'',name:''};
-try{const r=localStorage.getItem('eyedrops');if(r){const o=JSON.parse(r);if(o&&Array.isArray(o.drops)&&Array.isArray(o.logs))S=o}}catch(e){}
-function save(){try{localStorage.setItem('eyedrops',JSON.stringify(S))}catch(e){}}
+const SUPABASE_URL='https://twuewufbkuavqqcusloy.supabase.co';
+const SUPABASE_ANON_KEY='sb_publishable_GwBjKh9kEANaWwZmdkwlOw_Qok7jPEw';
+const cloudConfigured=Boolean(SUPABASE_URL&&SUPABASE_ANON_KEY);
+const cloudConfigIncomplete=Boolean(SUPABASE_URL||SUPABASE_ANON_KEY)&&!cloudConfigured;
+let cloud=null,cloudUser=null,cloudSession=null,cloudVersion=0,cloudReady=false,cloudLoadingFor='',cloudTimer=null,cloudSyncing=false,cloudResyncRequested=false,cloudGeneration=0,localDataOwner='';
+let cloudStatus=cloudConfigured?'Подключение к облаку…':cloudConfigIncomplete?'Укажите и URL проекта, и публичный ключ Supabase.':'';
+try{const r=localStorage.getItem('eyedrops');if(r){const o=JSON.parse(r);if(o&&Array.isArray(o.drops)&&Array.isArray(o.logs))S=o}localDataOwner=localStorage.getItem('eyedrops_owner')||''}catch(e){}
+function setCloudStatus(message){cloudStatus=message;document.querySelectorAll('.cloud-status').forEach(el=>el.textContent=message)}
+let localSaveError='';
+function saveLocal(){try{const serialized=JSON.stringify(S);if(localDataOwner)localStorage.setItem('eyedrops_user_'+localDataOwner,serialized);localStorage.setItem('eyedrops',serialized);if(localDataOwner)localStorage.setItem('eyedrops_owner',localDataOwner);localSaveError='';return true}catch(e){localSaveError=e.message||String(e);setCloudStatus('Не удалось сохранить локальную копию: '+localSaveError);return false}}
+function save(){saveLocal();if(cloudReady)scheduleCloudSave()}
+
+function stableStringify(value){if(Array.isArray(value))return'['+value.map(stableStringify).join(',')+']';if(value&&typeof value==='object')return'{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+stableStringify(value[k])).join(',')+'}';return JSON.stringify(value)}
+function cloneData(value){return JSON.parse(JSON.stringify(value))}
+function mergeData(local,remote){
+const out={drops:cloneData(remote.drops),logs:cloneData(remote.logs)},dropIds=new Map(out.drops.map(d=>[d.id,d])),logIds=new Map(out.logs.map(l=>[l.id,l])),remap=new Map();
+function uniqueId(used){let id;do{id=uid()}while(used.has(id));used.add(id);return id}
+const usedDrops=new Set(dropIds.keys()),usedLogs=new Set(logIds.keys());
+local.drops.forEach(d=>{
+const existing=dropIds.get(d.id);
+if(!existing){const copy=cloneData(d);out.drops.push(copy);dropIds.set(copy.id,copy);usedDrops.add(copy.id)}
+else if(stableStringify(existing)!==stableStringify(d)){const copy=cloneData(d);copy.id=uniqueId(usedDrops);remap.set(d.id,copy.id);out.drops.push(copy);dropIds.set(copy.id,copy)}
+});
+local.logs.forEach(l=>{
+const copy=cloneData(l);
+if(copy.slot&&remap.has(copy.slot.split('|')[0]))copy.slot=remap.get(copy.slot.split('|')[0])+copy.slot.slice(copy.slot.indexOf('|'));
+const existing=logIds.get(copy.id);
+if(!existing){out.logs.push(copy);logIds.set(copy.id,copy);usedLogs.add(copy.id)}
+else if(stableStringify(existing)!==stableStringify(copy)){copy.id=uniqueId(usedLogs);out.logs.push(copy);logIds.set(copy.id,copy)}
+});
+return out
+}
+function validCloudData(data){return data&&typeof data==='object'&&Array.isArray(data.drops)&&Array.isArray(data.logs)}
+function scheduleCloudSave(){if(cloudTimer)clearTimeout(cloudTimer);setCloudStatus('Сохранено на устройстве; ожидается синхронизация…');cloudTimer=setTimeout(()=>{cloudTimer=null;pushCloud()},500)}
+async function pushCloud(){
+if(!cloudReady||!cloudUser)return;
+if(cloudSyncing){cloudResyncRequested=true;return}
+cloudSyncing=true;const generation=cloudGeneration;
+try{
+for(let attempt=0;attempt<5;attempt++){
+const snapshot=cloneData(S);
+const {data,error}=await cloud.rpc('save_eyedrops',{p_data:snapshot,p_expected_version:cloudVersion});
+if(generation!==cloudGeneration)return;
+if(error)throw error;
+if(!data||!Number.isSafeInteger(Number(data.version))||Number(data.version)<0||!validCloudData(data.data))throw new Error('Сервер вернул данные в неожиданном формате.');
+if(data.conflict){
+S=mergeData(S,data.data);cloudVersion=Number(data.version);saveLocal();continue
+}
+cloudVersion=Number(data.version);setCloudStatus(localSaveError?'Облако сохранено, но локальная копия не обновлена: '+localSaveError:'Облачная копия сохранена.');
+if(stableStringify(S)!==stableStringify(snapshot)){cloudResyncRequested=true}
+return
+}
+throw new Error('Данные одновременно меняются на другом устройстве. Повторите синхронизацию.');
+}catch(e){setCloudStatus('Ошибка синхронизации: '+(e.message||String(e))+'. Локальные данные сохранены; облачная копия не подтверждена.')}
+finally{cloudSyncing=false;if(cloudResyncRequested){cloudResyncRequested=false;scheduleCloudSave()}}
+}
+async function loadCloudData(session){
+if(!session||!session.user)return;
+const userId=session.user.id;
+if((cloudReady&&cloudUser&&cloudUser.id===userId)||cloudLoadingFor===userId)return;
+cloudLoadingFor=userId;cloudSession=session;cloudUser=session.user;cloudReady=false;const generation=cloudGeneration;
+setCloudStatus('Загружаем облачные данные…');render();
+try{
+if(localDataOwner&&localDataOwner!==userId){
+if(!saveLocal())throw new Error('Не удалось сохранить локальные данные предыдущего аккаунта; вход в другой аккаунт отменён.');
+const cached=localStorage.getItem('eyedrops_user_'+userId);
+if(cached){const parsed=JSON.parse(cached);if(!validCloudData(parsed))throw new Error('Локальная копия этого аккаунта имеет неверный формат; данные не изменены.');S=parsed}else S={drops:[],logs:[]};
+localDataOwner=userId;
+}else localDataOwner=userId;
+if(!saveLocal())throw new Error('Не удалось сохранить локальные данные перед загрузкой из облака.');
+if(generation!==cloudGeneration){if(cloudLoadingFor===userId)cloudLoadingFor='';return}
+const {data:row,error}=await cloud.from('eyedrops_data').select('data,version').eq('user_id',userId).maybeSingle();
+if(generation!==cloudGeneration){if(cloudLoadingFor===userId)cloudLoadingFor='';return}
+if(error)throw error;
+if(row&&!validCloudData(row.data))throw new Error('Облачная копия имеет неверный формат; локальные данные не изменены.');
+const remote=row?row.data:{drops:[],logs:[]};
+if(row&&(!Number.isSafeInteger(Number(row.version))||Number(row.version)<0))throw new Error('Облачная версия имеет неверный формат; данные не изменены.');
+S=mergeData(S,remote);cloudVersion=row?Number(row.version):0;
+saveLocal();cloudReady=true;cloudLoadingFor='';
+render();
+if(stableStringify(S)!==stableStringify(remote))await pushCloud();
+else setCloudStatus(localSaveError?'Облако загружено, но локальная копия не обновлена: '+localSaveError:'Облачная копия загружена и синхронизирована.');
+}catch(e){if(generation!==cloudGeneration)return;cloudLoadingFor='';cloudReady=false;setCloudStatus('Не удалось загрузить облачные данные: '+(e.message||String(e))+'. Локальные данные не заменены.');render()}
+}
+function handleCloudSession(session){
+if(!session){cloudGeneration++;cloudSession=null;cloudUser=null;cloudReady=false;cloudLoadingFor='';cloudVersion=0;setCloudStatus('Войдите, чтобы включить облачную копию.');render();return}
+if(cloudUser&&cloudUser.id!==session.user.id)cloudGeneration++;
+loadCloudData(session)
+}
+function cloudError(e){return e&&e.message?e.message:String(e)}
+async function cloudSignIn(create){
+if(!cloud){setCloudStatus('Клиент облака ещё не загружен. Обновите страницу и попробуйте снова.');return}
+const email=$('#cloud-email')&&$('#cloud-email').value.trim(),password=$('#cloud-password')&&$('#cloud-password').value;
+if(!email||!password){setCloudStatus('Введите адрес электронной почты и пароль.');return}
+setCloudStatus(create?'Создаём аккаунт…':'Входим…');
+try{const result=create?await cloud.auth.signUp({email,password}):await cloud.auth.signInWithPassword({email,password});
+if(result.error){setCloudStatus('Ошибка входа: '+cloudError(result.error));return}
+if(create&&!result.data.session)setCloudStatus('Аккаунт создан. Подтвердите адрес из письма, затем войдите.');
+}catch(e){setCloudStatus('Ошибка входа: '+cloudError(e))}
+}
+async function cloudSignOut(){if(!cloud)return;try{const {error}=await cloud.auth.signOut();if(error)setCloudStatus('Не удалось выйти: '+cloudError(error))}catch(e){setCloudStatus('Не удалось выйти: '+cloudError(e))}}
+async function cloudSyncNow(){if(cloudReady){if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=null;await pushCloud()}else if(cloudSession)await loadCloudData(cloudSession);else setCloudStatus('Сначала войдите в аккаунт.')}
+function initCloud(){
+if(!cloudConfigured)return;
+const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1';script.async=true;
+script.onload=()=>{
+try{
+if(!window.supabase||!window.supabase.createClient)throw new Error('Не удалось загрузить библиотеку Supabase.');
+cloud=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+cloud.auth.onAuthStateChange((event,session)=>{setTimeout(()=>handleCloudSession(session),0)});
+cloud.auth.getSession().then(({data,error})=>{if(error)throw error;handleCloudSession(data.session)}).catch(e=>setCloudStatus('Ошибка подключения: '+cloudError(e)));
+}catch(e){setCloudStatus('Ошибка настройки облака: '+cloudError(e))}
+};
+script.onerror=()=>setCloudStatus('Не удалось загрузить библиотеку облака. Проверьте подключение к интернету.');
+document.head.appendChild(script)
+}
 
 function slotsFor(date){const out=[];S.drops.forEach(d=>{if(d.start&&date<d.start)return;if(d.end&&date>d.end)return;if(date<d.created)return;d.times.forEach(t=>out.push({drop:d,date,time:t,key:d.id+'|'+date+'|'+t}))});return out.sort((a,b)=>a.time.localeCompare(b.time))}
 const logOf=k=>S.logs.find(l=>l.slot===k);
@@ -109,10 +224,17 @@ openModal('<h2>Что вы приняли или закапали?</h2>'+S.drops
 
 function rDrops(){
 let h='<h1>Лекарства</h1><p class="sub">Капли, таблетки и расписание</p>';
+h+=rCloud();
 h+=S.drops.length?S.drops.map(d=>'<div class="card"><div class="nm">'+esc(d.name)+'</div><div class="nt">'+(d.kind==='pill'?'Таблетки':'Капли')+'</div><div>'+d.times.join(', ')+'</div>'+((d.start||d.end)?'<div class="nt">Курс: '+(d.start?'с '+fd(d.start):'')+(d.end?' по '+fd(d.end):'')+'</div>':'')+(d.note?'<div class="nt">'+esc(d.note)+'</div>':'')+'<button class="big" onclick="dropModal(\''+d.id+'\')">Изменить</button></div>').join(''):'<p class="empty">Список пуст.</p>';
 h+='<button class="big pri" onclick="dropModal()">Добавить лекарство</button>';
 h+='<h2>Резервная копия</h2><div class="card"><div class="row"><button onclick="exp()">Показать данные</button><button onclick="document.getElementById(\'fi\').click()">Выбрать файл</button></div><input type="file" id="fi" accept=".json,application/json" style="display:none" onchange="readFile(this)"><label for="bk">Данные в формате JSON</label><textarea id="bk" placeholder="Сохраните этот текст или вставьте сюда копию для восстановления"></textarea><div class="err" id="bm"></div><button class="big" onclick="imp(this)">Восстановить из этого текста</button></div>';
 return h}
+function rCloud(){
+if(!cloudConfigured&&!cloudConfigIncomplete)return'';
+if(cloudConfigIncomplete)return'';
+if(cloudUser)return'<h2>Облачная копия</h2><div class="card"><p>Аккаунт: '+esc(cloudUser.email||'')+'</p><div class="row"><button onclick="cloudSyncNow()">Синхронизировать</button><button onclick="cloudSignOut()">Выйти</button></div></div>';
+return'<h2>Облачная копия</h2><div class="card"><p>Войдите или создайте аккаунт, чтобы хранить данные в Supabase.</p><label for="cloud-email">Электронная почта</label><input id="cloud-email" type="email" autocomplete="email"><label for="cloud-password">Пароль</label><input id="cloud-password" type="password" autocomplete="current-password"><div class="row"><button class="pri" onclick="cloudSignIn(false)">Войти</button><button onclick="cloudSignIn(true)">Создать аккаунт</button></div></div>'
+}
 function dropModal(id){const d=S.drops.find(x=>x.id===id)||{kind:'drop',name:'',times:[],start:'',end:'',note:''};
 openModal('<h2>'+(id?'Изменить':'Новое лекарство')+'</h2><label for="f0">Что это</label><select id="f0"><option value="drop"'+(d.kind!=='pill'?' selected':'')+'>Капли</option><option value="pill"'+(d.kind==='pill'?' selected':'')+'>Таблетки</option></select><label for="f1">Название</label><input id="f1" value="'+esc(d.name)+'"><label for="f2">Время закапывания (через запятую)</label><input id="f2" inputmode="text" placeholder="08:00, 12:00, 16:00, 20:00" value="'+d.times.join(', ')+'"><label for="f3">Курс с даты</label><input type="date" id="f3" value="'+d.start+'"><label for="f4">Курс по дату</label><input type="date" id="f4" value="'+d.end+'"><label for="f5">Заметка</label><input id="f5" placeholder="За 5 минут до других капель" value="'+esc(d.note)+'"><div class="err" id="er"></div><button class="big pri" onclick="saveDrop(\''+(id||'')+'\')">Сохранить</button><button class="big ghost" onclick="closeModal()">Отмена</button>'+(id?'<button class="big danger" onclick="del2(this,\'drop\',\''+id+'\')">Удалить</button>':''))}
 function saveDrop(id){const name=$('#f1').value.trim(),er=$('#er');
@@ -153,10 +275,11 @@ if(b.dataset.a){S=o;save();render();return}b.dataset.a=1;b.textContent='Теку
 function openModal(h){$('#sheet').innerHTML=h;$('#modal').classList.add('open')}
 function closeModal(){$('#modal').classList.remove('open')}
 function go(t){tab=t;window.scrollTo(0,0);render()}
-function render(){$('#v').innerHTML=tab==='today'?rToday():tab==='drops'?rDrops():rHist();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab))}
+function render(){$('#v').innerHTML=(cloudConfigured||cloudConfigIncomplete?'<div class="card cloud-status" id="cloud-global-status" role="status" aria-live="polite">'+esc(cloudStatus)+'</div>':'')+(tab==='today'?rToday():tab==='drops'?rDrops():rHist());document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===tab))}
 render();
 setInterval(()=>{if(tab==='today'&&!$('#modal').classList.contains('open'))render()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tab==='today')render()});
+initCloud();
 </script>
 </body>
 </html>
