@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Капли">
+<meta name="theme-color" content="#0f6b73">
 <link rel="icon" href="favicon.ico?v=a972d99" type="image/x-icon">
 <link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png?v=a972d99">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=a972d99">
@@ -83,10 +84,12 @@ const sl=l=>l.status==='done'&&l.kind==='pill'?'Принято':SL[l.status];
 let S={drops:[],logs:[]},tab='today',filt={date:'',name:''};
 const SUPABASE_URL='https://twuewufbkuavqqcusloy.supabase.co';
 const SUPABASE_ANON_KEY='sb_publishable_GwBjKh9kEANaWwZmdkwlOw_Qok7jPEw';
+const PUSH_VAPID_PUBLIC_KEY='';
 const CLOUD_AUTH_EMAIL='owner@kapli.invalid';
 const cloudConfigured=Boolean(SUPABASE_URL&&SUPABASE_ANON_KEY);
 const cloudConfigIncomplete=Boolean(SUPABASE_URL||SUPABASE_ANON_KEY)&&!cloudConfigured;
 let cloud=null,cloudUser=null,cloudSession=null,cloudVersion=0,cloudReady=false,cloudLoadingFor='',cloudTimer=null,cloudSyncing=false,cloudResyncRequested=false,cloudGeneration=0,localDataOwner='';
+let pushEnabled=false,pushHideName=false,pushMessage='',pushSubscription=null,pushStatusLoading=false;
 let cloudStatus=cloudConfigured?'Подключение к облаку…':cloudConfigIncomplete?'Укажите и URL проекта, и публичный ключ Supabase.':'';
 try{const r=localStorage.getItem('eyedrops');if(r){const o=JSON.parse(r);if(o&&Array.isArray(o.drops)&&Array.isArray(o.logs))S=o}localDataOwner=localStorage.getItem('eyedrops_owner')||''}catch(e){}
 function setCloudStatus(message){cloudStatus=message;document.querySelectorAll('.cloud-status').forEach(el=>el.textContent=message)}
@@ -141,8 +144,10 @@ finally{cloudSyncing=false;if(cloudResyncRequested){cloudResyncRequested=false;s
 async function loadCloudData(session){
 if(!session||!session.user)return;
 const userId=session.user.id;
-if((cloudReady&&cloudUser&&cloudUser.id===userId)||cloudLoadingFor===userId)return;
+if(cloudReady&&cloudUser&&cloudUser.id===userId){refreshPushStatus();return}
+if(cloudLoadingFor===userId)return;
 cloudLoadingFor=userId;cloudSession=session;cloudUser=session.user;cloudReady=false;const generation=cloudGeneration;
+refreshPushStatus();
 setCloudStatus('Загружаем облачные данные…');render();
 try{
 if(localDataOwner&&localDataOwner!==userId){
@@ -167,7 +172,7 @@ else setCloudStatus(localSaveError?'Облако загружено, но лок
 }catch(e){if(generation!==cloudGeneration)return;cloudLoadingFor='';cloudReady=false;setCloudStatus('Не удалось загрузить облачные данные: '+(e.message||String(e))+'. Локальные данные не заменены.');render()}
 }
 function handleCloudSession(session){
-if(!session){cloudGeneration++;cloudSession=null;cloudUser=null;cloudReady=false;cloudLoadingFor='';cloudVersion=0;setCloudStatus('Войдите, чтобы включить облачную копию.');render();return}
+if(!session){cloudGeneration++;cloudSession=null;cloudUser=null;cloudReady=false;cloudLoadingFor='';cloudVersion=0;pushSubscription=null;pushEnabled=false;pushMessage='';setCloudStatus('Войдите, чтобы включить облачную копию.');render();return}
 if(cloudUser&&cloudUser.id!==session.user.id)cloudGeneration++;
 loadCloudData(session)
 }
@@ -196,6 +201,101 @@ cloud.auth.getSession().then(({data,error})=>{if(error)throw error;handleCloudSe
 };
 script.onerror=()=>setCloudStatus('Не удалось загрузить библиотеку облака. Проверьте подключение к интернету.');
 document.head.appendChild(script)
+}
+
+function iosDevice(){return/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)}
+function iosHomeScreen(){return navigator.standalone===true||window.matchMedia('(display-mode: standalone)').matches}
+function pushSupportMessage(){
+if(iosDevice()&&!iosHomeScreen())return'На iPhone уведомления работают только после добавления приложения на экран «Домой» (Поделиться → На экран «Домой»). Нужна iOS 16.4 или новее.';
+if(!window.isSecureContext)return'Push-уведомления требуют HTTPS (или localhost).';
+if(!('Notification'in window)||!('serviceWorker'in navigator)||!('PushManager'in window))return'Этот браузер не поддерживает push-уведомления.';
+return''
+}
+function pushStatusLabel(){return pushSupportMessage()?'Не поддерживается':pushEnabled?'Включено':'Выключено'}
+function pushPreferenceKey(){return'push_hide_name_'+(cloudUser?cloudUser.id:'local')}
+function currentTimeZone(){return Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'}
+async function refreshPushStatus(){
+if(pushStatusLoading)return;
+const unavailable=pushSupportMessage();
+if(unavailable){pushEnabled=false;pushSubscription=null;renderPushStatus();return}
+if(!cloud||!cloudUser){pushEnabled=false;pushSubscription=null;renderPushStatus();return}
+pushStatusLoading=true;
+try{
+const registration=await navigator.serviceWorker.ready;
+pushSubscription=await registration.pushManager.getSubscription();
+if(!pushSubscription){pushEnabled=false;pushHideName=localStorage.getItem(pushPreferenceKey())==='true';renderPushStatus();return}
+const {data,error}=await cloud.from('push_subscriptions').select('hide_name,time_zone').eq('user_id',cloudUser.id).eq('endpoint',pushSubscription.endpoint).maybeSingle();
+if(error)throw error;
+pushEnabled=Boolean(data);
+if(data){
+pushHideName=Boolean(data.hide_name);localStorage.setItem(pushPreferenceKey(),String(pushHideName));
+const timeZone=currentTimeZone();
+if(data.time_zone!==timeZone){const {error:timeZoneError}=await cloud.from('push_subscriptions').update({time_zone:timeZone}).eq('user_id',cloudUser.id).eq('endpoint',pushSubscription.endpoint);if(timeZoneError)pushMessage='Не удалось обновить часовой пояс подписки: '+cloudError(timeZoneError)}
+}
+else pushHideName=localStorage.getItem(pushPreferenceKey())==='true';
+}catch(e){pushEnabled=false;pushMessage='Не удалось проверить подписку: '+cloudError(e)}
+finally{pushStatusLoading=false;renderPushStatus()}
+}
+function renderPushStatus(){
+const label=$('#push-status');
+if(label)label.textContent=pushStatusLabel();
+const message=$('#push-message');
+if(message)message.textContent=pushMessage||pushSupportMessage()||(!PUSH_VAPID_PUBLIC_KEY?'Для отправки нужен публичный VAPID-ключ из настройки Supabase.':!cloudUser?'Войдите в облачную копию, чтобы включить напоминания.':'');
+const toggle=$('#push-hide-name');
+if(toggle)toggle.checked=pushHideName;
+const test=$('#push-test');
+if(test)test.disabled=!pushEnabled;
+}
+function vapidKeyBytes(value){
+const base64=value.replace(/-/g,'+').replace(/_/g,'/'),padded=base64+'='.repeat((4-base64.length%4)%4),raw=atob(padded),bytes=new Uint8Array(raw.length);
+for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+return bytes
+}
+async function enablePush(){
+const unsupported=pushSupportMessage();
+if(unsupported){pushMessage=unsupported;renderPushStatus();return}
+if(!cloudUser){pushMessage='Сначала войдите в облачную копию.';renderPushStatus();return}
+if(!PUSH_VAPID_PUBLIC_KEY){pushMessage='Сначала добавьте публичный VAPID-ключ в настройку приложения.';renderPushStatus();return}
+let permission=Notification.permission;
+try{if(permission==='default')permission=await Notification.requestPermission()}
+catch(e){pushMessage='Не удалось запросить разрешение: '+cloudError(e);renderPushStatus();return}
+if(permission!=='granted'){pushMessage='Разрешение на уведомления не выдано.';pushEnabled=false;renderPushStatus();return}
+try{
+const registration=await navigator.serviceWorker.ready;
+const subscription=await registration.pushManager.getSubscription()||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:vapidKeyBytes(PUSH_VAPID_PUBLIC_KEY)});
+const json=subscription.toJSON();
+if(!json.keys||!json.keys.p256dh||!json.keys.auth)throw new Error('Браузер не вернул ключи push-подписки.');
+const hideName=localStorage.getItem(pushPreferenceKey())==='true';
+const {error}=await cloud.from('push_subscriptions').upsert({user_id:cloudUser.id,endpoint:subscription.endpoint,p256dh:json.keys.p256dh,auth:json.keys.auth,time_zone:currentTimeZone(),hide_name:hideName},{onConflict:'user_id,endpoint'});
+if(error)throw error;
+pushSubscription=subscription;pushEnabled=true;pushHideName=hideName;pushMessage='Напоминания включены.';renderPushStatus()
+}catch(e){pushMessage='Не удалось включить напоминания: '+cloudError(e);renderPushStatus()}
+}
+async function disablePush(){
+if(!cloud||!cloudUser||!pushSubscription)return;
+try{
+const {error}=await cloud.from('push_subscriptions').delete().eq('user_id',cloudUser.id).eq('endpoint',pushSubscription.endpoint);
+if(error)throw error;
+await pushSubscription.unsubscribe();pushSubscription=null;pushEnabled=false;pushMessage='Напоминания выключены.';renderPushStatus()
+}catch(e){pushMessage='Не удалось выключить напоминания: '+cloudError(e);renderPushStatus()}
+}
+async function setPushHideName(value){
+pushHideName=Boolean(value);pushMessage='';localStorage.setItem(pushPreferenceKey(),String(pushHideName));
+if(pushEnabled&&pushSubscription&&cloud&&cloudUser){
+try{const {error}=await cloud.from('push_subscriptions').update({hide_name:pushHideName,time_zone:currentTimeZone()}).eq('user_id',cloudUser.id).eq('endpoint',pushSubscription.endpoint);if(error)throw error}
+catch(e){pushMessage='Не удалось сохранить настройку приватности: '+cloudError(e)}
+}
+renderPushStatus()
+}
+async function sendTestPush(){
+if(!cloud||!pushEnabled||!pushSubscription)return;
+pushMessage='Отправляем тестовое уведомление…';renderPushStatus();
+try{const {error}=await cloud.functions.invoke('send-test-notification',{body:{endpoint:pushSubscription.endpoint}});if(error)throw error;pushMessage='Тестовое уведомление отправлено.'}
+catch(e){pushMessage='Не удалось отправить тестовое уведомление: '+cloudError(e)}
+renderPushStatus()
+}
+function initServiceWorker(){
+if('serviceWorker'in navigator&&window.isSecureContext)navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(e=>{pushMessage='Не удалось зарегистрировать service worker: '+cloudError(e)})
 }
 
 function slotsFor(date){const out=[];S.drops.forEach(d=>{if(d.start&&date<d.start)return;if(d.end&&date>d.end)return;if(date<d.created)return;d.times.forEach(t=>out.push({drop:d,date,time:t,key:d.id+'|'+date+'|'+t}))});return out.sort((a,b)=>a.time.localeCompare(b.time))}
@@ -230,10 +330,14 @@ openModal('<h2>Что вы приняли или закапали?</h2>'+S.drops
 function rDrops(){
 let h='<h1>Лекарства</h1><p class="sub">Капли, таблетки и расписание</p>';
 h+=rCloud();
+if(cloudConfigured)h+=rPush();
 h+=S.drops.length?S.drops.map(d=>'<div class="card"><div class="nm">'+esc(d.name)+'</div><div class="nt">'+(d.kind==='pill'?'Таблетки':'Капли')+'</div><div>'+d.times.join(', ')+'</div>'+((d.start||d.end)?'<div class="nt">Курс: '+(d.start?'с '+fd(d.start):'')+(d.end?' по '+fd(d.end):'')+'</div>':'')+(d.note?'<div class="nt">'+esc(d.note)+'</div>':'')+'<button class="big" onclick="dropModal(\''+d.id+'\')">Изменить</button></div>').join(''):'<p class="empty">Список пуст.</p>';
 h+='<button class="big pri" onclick="dropModal()">Добавить лекарство</button>';
 h+='<h2>Резервная копия</h2><div class="card"><div class="row"><button onclick="exp()">Показать данные</button><button onclick="document.getElementById(\'fi\').click()">Выбрать файл</button></div><input type="file" id="fi" accept=".json,application/json" style="display:none" onchange="readFile(this)"><label for="bk">Данные в формате JSON</label><textarea id="bk" placeholder="Сохраните этот текст или вставьте сюда копию для восстановления"></textarea><div class="err" id="bm"></div><button class="big" onclick="imp(this)">Восстановить из этого текста</button></div>';
 return h}
+function rPush(){
+return'<h2>Напоминания</h2><div class="card"><p>Статус: <b id="push-status">'+esc(pushStatusLabel())+'</b></p><p id="push-message" class="nt">'+esc(pushMessage||pushSupportMessage()||(!PUSH_VAPID_PUBLIC_KEY?'Для отправки нужен публичный VAPID-ключ из настройки Supabase.':!cloudUser?'Войдите в облачную копию, чтобы включить напоминания.':''))+'</p><button class="big pri" onclick="enablePush()">Включить напоминания</button><button class="big ghost" onclick="disablePush()"'+(!pushEnabled?' disabled':'')+'>Выключить напоминания</button><label><input id="push-hide-name" type="checkbox" style="width:auto;min-height:auto;margin-right:8px" onchange="setPushHideName(this.checked)"><span>Скрывать название на экране блокировки</span></label><button class="big" id="push-test" onclick="sendTestPush()"'+(!pushEnabled?' disabled':'')+'>Отправить тестовое уведомление</button></div>'
+}
 function rCloud(){
 if(!cloudConfigured&&!cloudConfigIncomplete)return'';
 if(cloudConfigIncomplete)return'';
@@ -284,6 +388,7 @@ function render(){$('#v').innerHTML=(cloudConfigured||cloudConfigIncomplete?'<di
 render();
 setInterval(()=>{if(tab==='today'&&!$('#modal').classList.contains('open'))render()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tab==='today')render()});
+initServiceWorker();
 initCloud();
 </script>
 </body>
